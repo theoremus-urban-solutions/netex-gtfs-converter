@@ -38,7 +38,7 @@ func (m *mockNetexRepository) GetDestinationDisplayById(id string) *model.Destin
 	return nil
 }
 func (m *mockNetexRepository) GetAuthorityIdForLine(line *model.Line) string {
-	return line.AuthorityRef
+	return string(line.AuthorityRef)
 }
 func (m *mockNetexRepository) GetDatedServiceJourneysByServiceJourneyId(serviceJourneyId string) []*model.DatedServiceJourney {
 	return nil
@@ -287,11 +287,8 @@ func TestDefaultFeedInfoProducer_ProduceFeedInfo(t *testing.T) {
 		t.Error("FeedLang should not be empty")
 	}
 
-	if feedInfo.FeedStartDate == "" {
-		t.Error("FeedStartDate should not be empty")
-	}
-
-	if feedInfo.FeedEndDate == "" {
-		t.Error("FeedEndDate should not be empty")
+	// The exporter dates the feed from its service days, so the producer must not invent dates.
+	if feedInfo.FeedStartDate != "" || feedInfo.FeedEndDate != "" {
+		t.Errorf("feed dates = %q-%q, want empty", feedInfo.FeedStartDate, feedInfo.FeedEndDate)
 	}
 }

@@ -239,8 +239,12 @@ func (l *StreamingNetexDatasetLoader) handleStartElement(decoder *xml.Decoder, e
 		return l.processEntity(decoder, element, ctx, func() interface{} { return &model.DayType{} })
 	case "OperatingDay":
 		return l.processEntity(decoder, element, ctx, func() interface{} { return &model.OperatingDay{} })
-	case "OperatingPeriod":
+	case "OperatingPeriod", "UicOperatingPeriod":
 		return l.processEntity(decoder, element, ctx, func() interface{} { return &model.OperatingPeriod{} })
+	case "PassengerStopAssignment":
+		return l.processEntity(decoder, element, ctx, func() interface{} { return &model.PassengerStopAssignment{} })
+	case "DefaultLocale":
+		return l.processEntity(decoder, element, ctx, func() interface{} { return &model.DefaultLocale{} })
 	case "DayTypeAssignment":
 		return l.processEntity(decoder, element, ctx, func() interface{} { return &model.DayTypeAssignment{} })
 	case "StopPlace":

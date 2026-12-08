@@ -120,7 +120,7 @@ func (m *mockNetexRepository) GetAuthorityById(id string) *model.Authority {
 }
 
 func (m *mockNetexRepository) GetAuthorityIdForLine(line *model.Line) string {
-	return line.AuthorityRef
+	return string(line.AuthorityRef)
 }
 
 func (m *mockNetexRepository) GetTimeZone() string {

@@ -18,10 +18,10 @@ type Line struct {
 	URL              string        `xml:"Url"`
 	TransportMode    string        `xml:"TransportMode"`
 	TransportSubmode string        `xml:"TransportSubmode"`
-	AuthorityRef     string        `xml:"AuthorityRef"`
-	OperatorRef      string        `xml:"OperatorRef"`
-	NetworkRef       string        `xml:"NetworkRef"`
-	BrandingRef      string        `xml:"BrandingRef"`
+	AuthorityRef     Ref           `xml:"AuthorityRef"`
+	OperatorRef      Ref           `xml:"OperatorRef"`
+	NetworkRef       Ref           `xml:"NetworkRef"`
+	BrandingRef      Ref           `xml:"BrandingRef"`
 	Presentation     *Presentation `xml:"Presentation"`
 }
 
@@ -91,8 +91,9 @@ type ServiceJourney struct {
 	ID                string                   `xml:"id,attr"`
 	Version           string                   `xml:"version,attr"`
 	JourneyPatternRef ServiceJourneyPatternRef `xml:"JourneyPatternRef"`
+	PatternRef        Ref                      `xml:"ServiceJourneyPatternRef"`
 	LineRef           ServiceJourneyLineRef    `xml:"LineRef"`
-	OperatorRef       string                   `xml:"OperatorRef"`
+	OperatorRef       Ref                      `xml:"OperatorRef"`
 	ServiceAlteration string                   `xml:"ServiceAlteration"`
 	Monitored         bool                     `xml:"Monitored"`
 	PassingTimes      *PassingTimes            `xml:"passingTimes"`
@@ -122,22 +123,25 @@ type PassingTimes struct {
 
 // TimetabledPassingTime represents a scheduled passing time
 type TimetabledPassingTime struct {
-	XMLName                  xml.Name           `xml:"TimetabledPassingTime"`
-	ID                       string             `xml:"id,attr"`
-	Version                  string             `xml:"version,attr"`
-	PointInJourneyPatternRef string             `xml:"PointInJourneyPatternRef"`
-	ArrivalTime              string             `xml:"ArrivalTime"`
-	DepartureTime            string             `xml:"DepartureTime"`
-	EarliestTime             string             `xml:"EarliestTime"`
-	LatestTime               string             `xml:"LatestTime"`
-	DayOffset                int                `xml:"DayOffset"`
-	NoticeAssignments        *NoticeAssignments `xml:"NoticeAssignments"`
+	XMLName                      xml.Name           `xml:"TimetabledPassingTime"`
+	ID                           string             `xml:"id,attr"`
+	Version                      string             `xml:"version,attr"`
+	PointInJourneyPatternRef     Ref                `xml:"PointInJourneyPatternRef"`
+	StopPointInJourneyPatternRef Ref                `xml:"StopPointInJourneyPatternRef"`
+	ArrivalTime                  string             `xml:"ArrivalTime"`
+	DepartureTime                string             `xml:"DepartureTime"`
+	EarliestTime                 string             `xml:"EarliestTime"`
+	LatestTime                   string             `xml:"LatestTime"`
+	DayOffset                    int                `xml:"DayOffset"`
+	ArrivalDayOffset             int                `xml:"ArrivalDayOffset"`
+	DepartureDayOffset           int                `xml:"DepartureDayOffset"`
+	NoticeAssignments            *NoticeAssignments `xml:"NoticeAssignments"`
 }
 
 // DayTypes represents day type assignments
 type DayTypes struct {
 	XMLName    xml.Name `xml:"dayTypes"`
-	DayTypeRef []string `xml:"DayTypeRef"`
+	DayTypeRef []Ref    `xml:"DayTypeRef"`
 }
 
 // NoticeAssignments represents notice assignments
@@ -161,10 +165,17 @@ type JourneyPattern struct {
 	Name                  string            `xml:"Name"`
 	Description           string            `xml:"Description"`
 	PrivateCode           string            `xml:"PrivateCode"`
-	RouteRef              string            `xml:"RouteRef"`
+	RouteRef              Ref               `xml:"RouteRef"`
+	RouteView             *RouteView        `xml:"RouteView"`
+	LineRef               Ref               `xml:"-"`
 	DirectionType         string            `xml:"DirectionType"`
 	PointsInSequence      *PointsInSequence `xml:"pointsInSequence"`
-	DestinationDisplayRef string            `xml:"DestinationDisplayRef"`
+	DestinationDisplayRef Ref               `xml:"DestinationDisplayRef"`
+}
+
+// RouteView names the line of a journey pattern, as EPIP writes it instead of a RouteRef.
+type RouteView struct {
+	LineRef Ref `xml:"LineRef"`
 }
 
 // ServiceJourneyPattern represents a NeTEx ServiceJourneyPattern (same structure as JourneyPattern)
@@ -176,6 +187,7 @@ type ServiceJourneyPattern struct {
 	Description           string                                     `xml:"Description"`
 	PrivateCode           string                                     `xml:"PrivateCode"`
 	RouteRef              ServiceJourneyPatternRouteRef              `xml:"RouteRef"`
+	RouteView             *RouteView                                 `xml:"RouteView"`
 	DirectionType         string                                     `xml:"DirectionType"`
 	PointsInSequence      *PointsInSequence                          `xml:"pointsInSequence"`
 	DestinationDisplayRef ServiceJourneyPatternDestinationDisplayRef `xml:"DestinationDisplayRef"`
@@ -197,17 +209,22 @@ type ServiceJourneyPatternDestinationDisplayRef struct {
 
 // ToJourneyPattern converts ServiceJourneyPattern to JourneyPattern
 func (sjp *ServiceJourneyPattern) ToJourneyPattern() *JourneyPattern {
-	return &JourneyPattern{
+	jp := &JourneyPattern{
 		ID:                    sjp.ID,
 		Version:               sjp.Version,
 		Name:                  sjp.Name,
 		Description:           sjp.Description,
 		PrivateCode:           sjp.PrivateCode,
-		RouteRef:              sjp.RouteRef.Ref,
+		RouteRef:              Ref(sjp.RouteRef.Ref),
+		RouteView:             sjp.RouteView,
 		DirectionType:         sjp.DirectionType,
 		PointsInSequence:      sjp.PointsInSequence,
-		DestinationDisplayRef: sjp.DestinationDisplayRef.Ref,
+		DestinationDisplayRef: Ref(sjp.DestinationDisplayRef.Ref),
 	}
+	if sjp.RouteView != nil {
+		jp.LineRef = sjp.RouteView.LineRef
+	}
+	return jp
 }
 
 // PointsInSequence represents the sequence of points in a journey pattern
@@ -218,12 +235,29 @@ type PointsInSequence struct {
 
 // ScheduledStopPoint represents a scheduled stop point (may link to Quay/StopPlace elsewhere)
 type ScheduledStopPoint struct {
-	XMLName      xml.Name `xml:"ScheduledStopPoint"`
-	ID           string   `xml:"id,attr"`
-	Version      string   `xml:"version,attr"`
-	Name         string   `xml:"Name"`
-	StopPlaceRef string   `xml:"StopPlaceRef,attr"`
-	QuayRef      string   `xml:"QuayRef,attr"`
+	XMLName      xml.Name  `xml:"ScheduledStopPoint"`
+	ID           string    `xml:"id,attr"`
+	Version      string    `xml:"version,attr"`
+	Name         string    `xml:"Name"`
+	StopPlaceRef string    `xml:"StopPlaceRef,attr"`
+	QuayRef      string    `xml:"QuayRef,attr"`
+	Location     *Location `xml:"Location"`
+}
+
+// PassengerStopAssignment links a scheduled stop point to the quay and stop place where passengers board.
+type PassengerStopAssignment struct {
+	XMLName               xml.Name `xml:"PassengerStopAssignment"`
+	ID                    string   `xml:"id,attr"`
+	Version               string   `xml:"version,attr"`
+	ScheduledStopPointRef Ref      `xml:"ScheduledStopPointRef"`
+	StopPlaceRef          Ref      `xml:"StopPlaceRef"`
+	QuayRef               Ref      `xml:"QuayRef"`
+}
+
+// DefaultLocale holds the time zone a frame's times are in.
+type DefaultLocale struct {
+	XMLName  xml.Name `xml:"DefaultLocale"`
+	TimeZone string   `xml:"TimeZone"`
 }
 
 // StopPointInJourneyPattern represents a stop point in a journey pattern
@@ -232,8 +266,9 @@ type StopPointInJourneyPattern struct {
 	ID                    string             `xml:"id,attr"`
 	Version               string             `xml:"version,attr"`
 	Order                 int                `xml:"Order"`
-	ScheduledStopPointRef string             `xml:"ScheduledStopPointRef"`
-	DestinationDisplayRef string             `xml:"DestinationDisplayRef"`
+	OrderAttr             int                `xml:"order,attr"`
+	ScheduledStopPointRef Ref                `xml:"ScheduledStopPointRef"`
+	DestinationDisplayRef Ref                `xml:"DestinationDisplayRef"`
 	ForAlighting          bool               `xml:"ForAlighting"`
 	ForBoarding           bool               `xml:"ForBoarding"`
 	IsWaitPoint           bool               `xml:"IsWaitPoint"`
@@ -273,14 +308,14 @@ type StopPlace struct {
 	TransportSubmode        string                   `xml:"TransportSubmode"`
 	Centroid                *Centroid                `xml:"Centroid"`
 	Quays                   *Quays                   `xml:"Quays"`
+	QuaysList               *Quays                   `xml:"quays"`
 	AccessibilityAssessment *AccessibilityAssessment `xml:"AccessibilityAssessment"`
 	NoticeAssignments       *NoticeAssignments       `xml:"NoticeAssignments"`
 }
 
 // Quays represents a collection of quays
 type Quays struct {
-	XMLName xml.Name `xml:"Quays"`
-	Quay    []Quay   `xml:"Quay"`
+	Quay []Quay `xml:"Quay"`
 }
 
 // Quay represents a NeTEx Quay
@@ -360,10 +395,10 @@ type ServiceJourneyInterchange struct {
 	XMLName             xml.Name `xml:"ServiceJourneyInterchange"`
 	ID                  string   `xml:"id,attr"`
 	Version             string   `xml:"version,attr"`
-	FromJourneyRef      string   `xml:"FromJourneyRef"`
-	ToJourneyRef        string   `xml:"ToJourneyRef"`
-	FromPointRef        string   `xml:"FromPointRef"`
-	ToPointRef          string   `xml:"ToPointRef"`
+	FromJourneyRef      Ref      `xml:"FromJourneyRef"`
+	ToJourneyRef        Ref      `xml:"ToJourneyRef"`
+	FromPointRef        Ref      `xml:"FromPointRef"`
+	ToPointRef          Ref      `xml:"ToPointRef"`
 	StaySeated          bool     `xml:"StaySeated"`
 	Guaranteed          bool     `xml:"Guaranteed"`
 	MinimumTransferTime string   `xml:"MinimumTransferTime"`
@@ -372,16 +407,16 @@ type ServiceJourneyInterchange struct {
 
 // DayType represents a NeTEx DayType
 type DayType struct {
-	XMLName    xml.Name    `xml:"DayType"`
-	ID         string      `xml:"id,attr"`
-	Version    string      `xml:"version,attr"`
-	Name       string      `xml:"Name"`
-	Properties *Properties `xml:"Properties"`
+	XMLName        xml.Name    `xml:"DayType"`
+	ID             string      `xml:"id,attr"`
+	Version        string      `xml:"version,attr"`
+	Name           string      `xml:"Name"`
+	Properties     *Properties `xml:"Properties"`
+	PropertiesList *Properties `xml:"properties"`
 }
 
 // Properties represents day type properties
 type Properties struct {
-	XMLName       xml.Name        `xml:"Properties"`
 	PropertyOfDay []PropertyOfDay `xml:"PropertyOfDay"`
 }
 
@@ -401,11 +436,12 @@ type OperatingDay struct {
 
 // OperatingPeriod represents a NeTEx OperatingPeriod
 type OperatingPeriod struct {
-	XMLName  xml.Name `xml:"OperatingPeriod"`
-	ID       string   `xml:"id,attr"`
-	Version  string   `xml:"version,attr"`
-	FromDate string   `xml:"FromDate"`
-	ToDate   string   `xml:"ToDate"`
+	XMLName      xml.Name // OperatingPeriod or UicOperatingPeriod
+	ID           string   `xml:"id,attr"`
+	Version      string   `xml:"version,attr"`
+	FromDate     string   `xml:"FromDate"`
+	ToDate       string   `xml:"ToDate"`
+	ValidDayBits string   `xml:"ValidDayBits"`
 }
 
 // DayTypeAssignment represents a day type assignment
@@ -413,10 +449,12 @@ type DayTypeAssignment struct {
 	XMLName            xml.Name `xml:"DayTypeAssignment"`
 	ID                 string   `xml:"id,attr"`
 	Version            string   `xml:"version,attr"`
-	DayTypeRef         string   `xml:"DayTypeRef"`
-	OperatingDayRef    string   `xml:"OperatingDayRef"`
-	OperatingPeriodRef string   `xml:"OperatingPeriodRef"`
+	DayTypeRef         Ref      `xml:"DayTypeRef"`
+	OperatingDayRef    Ref      `xml:"OperatingDayRef"`
+	OperatingPeriodRef Ref      `xml:"OperatingPeriodRef"`
+	Date               string   `xml:"Date"`
 	IsAvailable        bool     `xml:"IsAvailable"`
+	IsAvailableList    *bool    `xml:"isAvailable"`
 }
 
 // DatedServiceJourney represents a dated service journey
@@ -424,8 +462,8 @@ type DatedServiceJourney struct {
 	XMLName           xml.Name           `xml:"DatedServiceJourney"`
 	ID                string             `xml:"id,attr"`
 	Version           string             `xml:"version,attr"`
-	ServiceJourneyRef string             `xml:"ServiceJourneyRef"`
-	OperatingDayRef   string             `xml:"OperatingDayRef"`
+	ServiceJourneyRef Ref                `xml:"ServiceJourneyRef"`
+	OperatingDayRef   Ref                `xml:"OperatingDayRef"`
 	ServiceAlteration string             `xml:"ServiceAlteration"`
 	NoticeAssignments *NoticeAssignments `xml:"NoticeAssignments"`
 }

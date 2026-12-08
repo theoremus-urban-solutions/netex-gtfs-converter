@@ -138,7 +138,7 @@ func (p *AdvancedStopTimeProducer) buildStopSequence(pattern *model.JourneyPatte
 				StopID:                   stopID,
 				StopSequence:             stopCounter,
 				PointInJourneyPatternRef: stopPoint.ID,
-				ScheduledStopPointRef:    stopPoint.ScheduledStopPointRef,
+				ScheduledStopPointRef:    string(stopPoint.ScheduledStopPointRef),
 				PickupType:               "0", // Default regular pickup
 				DropOffType:              "0", // Default regular drop-off
 				HasTimetabledTime:        false,
@@ -170,7 +170,7 @@ func (p *AdvancedStopTimeProducer) applyTimetabledTimes(sequence []*StopInSequen
 	timeMap := make(map[string]*model.TimetabledPassingTime)
 	for i, tpt := range passingTimes.TimetabledPassingTime {
 		if tpt.PointInJourneyPatternRef != "" {
-			timeMap[tpt.PointInJourneyPatternRef] = &passingTimes.TimetabledPassingTime[i]
+			timeMap[string(tpt.PointInJourneyPatternRef)] = &passingTimes.TimetabledPassingTime[i]
 		}
 	}
 
@@ -434,7 +434,7 @@ func (p *AdvancedStopTimeProducer) resolveStopIDAdvanced(stopPoint *model.StopPo
 
 	// Try scheduled stop point reference
 	if stopPoint.ScheduledStopPointRef != "" {
-		if ssp := p.netexRepository.GetScheduledStopPointById(stopPoint.ScheduledStopPointRef); ssp != nil {
+		if ssp := p.netexRepository.GetScheduledStopPointById(string(stopPoint.ScheduledStopPointRef)); ssp != nil {
 			if ssp.QuayRef != "" {
 				// Verify quay exists
 				if p.netexRepository.GetQuayById(ssp.QuayRef) != nil {

@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-08
+
+NeTEx written by gtfs-netex-converter (EPIP profile) now converts back to GTFS with its trips, stops and service days. Sofia's feed comes back with all 26,862 trips, 621,664 stop times, 4,262 stops and 135,489 service dates matching the original.
+
+### Fixed
+- References are read from the `ref` attribute as well as element text (`AuthorityRef`, `DayTypeRef`, `ScheduledStopPointRef` and others), so lines find their authority and journeys their day types.
+- Lowercase EPIP lists are read: `quays` inside `StopPlace`, `properties` inside `DayType`, `isAvailable` on `DayTypeAssignment`.
+- `ServiceJourneyPatternRef`, `StopPointInJourneyPatternRef`, the `order` attribute, `ArrivalDayOffset` and `DepartureDayOffset` are read; times after midnight come out as 24:05:00 and so on.
+- Each passing time is linked through its journey pattern stop and `PassengerStopAssignment` to its quay. Before, stop times took the quay at the same position in the file.
+- The line of a journey is taken from `ServiceJourneyPattern/RouteView/LineRef` when the journey has none.
+- The trip headsign comes from the journey pattern's `DestinationDisplay`.
+- Service days are built from `DayType`, `UicOperatingPeriod` (`ValidDayBits`), dated assignments and removed dates, written as `calendar_dates.txt`. Before, every trip ran on an invented 2024 calendar.
+- The feed time zone comes from `FrameDefaults/DefaultLocale/TimeZone` instead of always Europe/Oslo.
+- `feed_info.txt` is dated by the first and last service day instead of 20240101-20251231.
+- Route names: when a line's `Name` equals its short code, the short name is kept and `Description` becomes the long name.
+- Route types are the basic GTFS types the route producer asks for: tram 0, metro 1, trolleybus 11 and so on, not 900, 401 and 800. A tram route is no longer turned into a bus route.
+- `shape_dist_traveled` is left empty instead of invented distances.
+- `DefaultGtfsExporter` uses the streaming loader, so it reads real NeTEx files and not only zipped ones with uppercase frames.
+
+### Changed
+- A stop place with one quay is written as that quay, and one with several quays as a station with its quays as platforms. The report counts the folded stop places and names each whose own name or position differs from its quay.
+- A journey with no service day or fewer than two timed stops is left out and named in the report.
+- Agencies, stops, routes and trips are written sorted by id.
+- Reference fields are of type `model.Ref` (a string type) and `DayTypes.DayTypeRef` is `[]model.Ref`; code that assigns string variables to them needs a conversion.
+- The service calendar producers are no longer called by the exporters.
+
+## [1.0.0] - 2025-08-21
+
 ### Added
 - Comprehensive test coverage across all modules
 - Performance benchmarking suite with memory profiling

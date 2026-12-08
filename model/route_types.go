@@ -183,6 +183,9 @@ func MapNetexToGtfsRouteType(mode, submode string) RouteType {
 // MapNetexToGtfsRouteTypeWithConfig converts NeTEx transport mode and submode to GTFS route type
 // with option to use basic GTFS types for compatibility
 func MapNetexToGtfsRouteTypeWithConfig(mode, submode string, useBasicTypes bool) RouteType {
+	if t, ok := basicTypeOfMode[mode]; ok && useBasicTypes {
+		return t
+	}
 	switch mode {
 	case "air":
 		switch submode {
@@ -327,6 +330,8 @@ func (rt RouteType) String() string {
 		return "Gondola"
 	case Funicular:
 		return "Funicular"
+	case Trolleybus:
+		return "Trolleybus"
 	case BusService:
 		return "Bus Service"
 	case ExpressBusService:
@@ -361,4 +366,13 @@ func (rt RouteType) String() string {
 // Value returns the integer value of the route type
 func (rt RouteType) Value() int {
 	return int(rt)
+}
+
+// Trolleybus is the basic GTFS route type for trolleybuses.
+const Trolleybus RouteType = 11
+
+// basicTypeOfMode maps a NeTEx transport mode to the basic GTFS route type that gtfs-netex-converter turned into it.
+var basicTypeOfMode = map[string]RouteType{
+	"tram": Tram, "metro": Subway, "rail": Rail, "bus": Bus, "coach": Bus, "water": Ferry, "ferry": Ferry,
+	"cableway": Gondola, "lift": Gondola, "funicular": Funicular, "trolleyBus": Trolleybus,
 }

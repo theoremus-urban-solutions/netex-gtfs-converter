@@ -30,6 +30,7 @@ type DefaultNetexRepository struct {
 	stopPlaces                 map[string]*model.StopPlace
 	quays                      map[string]*model.Quay
 	headwayJourneyGroups       map[string]*model.HeadwayJourneyGroup
+	stopAssignments            map[string]*model.PassengerStopAssignment
 
 	// Lookup maps for efficient querying
 	routesByLineId                            map[string][]*model.Route
@@ -66,6 +67,7 @@ func NewDefaultNetexRepository() producer.NetexRepository {
 		stopPlaces:                 make(map[string]*model.StopPlace),
 		quays:                      make(map[string]*model.Quay),
 		headwayJourneyGroups:       make(map[string]*model.HeadwayJourneyGroup),
+		stopAssignments:            make(map[string]*model.PassengerStopAssignment),
 
 		routesByLineId:                            make(map[string][]*model.Route),
 		serviceJourneysByPattern:                  make(map[string][]*model.ServiceJourney),
@@ -108,6 +110,21 @@ func (r *DefaultNetexRepository) SaveEntity(entity interface{}) error {
 		r.destinationDisplays[e.ID] = e
 	case *model.ScheduledStopPoint:
 		r.scheduledStopPoints[e.ID] = e
+		if a := r.stopAssignments[e.ID]; a != nil {
+			applyStopAssignment(e, a)
+		}
+	case *model.PassengerStopAssignment:
+		if e.ScheduledStopPointRef == "" {
+			return nil
+		}
+		r.stopAssignments[string(e.ScheduledStopPointRef)] = e
+		if ssp := r.scheduledStopPoints[string(e.ScheduledStopPointRef)]; ssp != nil {
+			applyStopAssignment(ssp, e)
+		}
+	case *model.DefaultLocale:
+		if e.TimeZone != "" {
+			r.timeZone = e.TimeZone
+		}
 	case *model.StopPointInJourneyPattern:
 		r.stopPointInJourneyPatterns[e.ID] = e
 	case *model.ServiceJourneyInterchange:
@@ -123,6 +140,7 @@ func (r *DefaultNetexRepository) SaveEntity(entity interface{}) error {
 		r.addToDayTypeAssignmentsByDayType(e)
 	case *model.StopPlace:
 		r.stopPlaces[e.ID] = e
+		r.addNestedQuays(e)
 	case *model.Quay:
 		r.quays[e.ID] = e
 		r.addQuayToStopPlace(e)
@@ -243,7 +261,7 @@ func (r *DefaultNetexRepository) GetAuthorityIdForLine(line *model.Line) string 
 
 	// First check if line has direct authority reference
 	if line.AuthorityRef != "" {
-		return line.AuthorityRef
+		return string(line.AuthorityRef)
 	}
 
 	// If no direct authority, look up through network mapping
@@ -255,7 +273,7 @@ func (r *DefaultNetexRepository) GetAuthorityIdForLine(line *model.Line) string 
 
 	// Fallback: check if line has NetworkRef (alternative NeTEx structure)
 	if line.NetworkRef != "" {
-		if network, exists := r.networks[line.NetworkRef]; exists {
+		if network, exists := r.networks[string(line.NetworkRef)]; exists {
 			return network.AuthorityRef.Ref
 		}
 	}
@@ -360,14 +378,16 @@ func (r *DefaultNetexRepository) addToDatedServiceJourneysByServiceJourney(dated
 	if datedJourney.ServiceJourneyRef == "" {
 		return
 	}
-	r.datedServiceJourneysByServiceJourney[datedJourney.ServiceJourneyRef] = append(r.datedServiceJourneysByServiceJourney[datedJourney.ServiceJourneyRef], datedJourney)
+	key := string(datedJourney.ServiceJourneyRef)
+	r.datedServiceJourneysByServiceJourney[key] = append(r.datedServiceJourneysByServiceJourney[key], datedJourney)
 }
 
 func (r *DefaultNetexRepository) addToDayTypeAssignmentsByDayType(assignment *model.DayTypeAssignment) {
 	if assignment.DayTypeRef == "" {
 		return
 	}
-	r.dayTypeAssignmentsByDayType[assignment.DayTypeRef] = append(r.dayTypeAssignmentsByDayType[assignment.DayTypeRef], assignment)
+	key := string(assignment.DayTypeRef)
+	r.dayTypeAssignmentsByDayType[key] = append(r.dayTypeAssignmentsByDayType[key], assignment)
 }
 
 func (r *DefaultNetexRepository) addQuayToStopPlace(quay *model.Quay) {
@@ -391,9 +411,10 @@ func (r *DefaultNetexRepository) buildPointInJourneyPatternMappings(journeyPatte
 	}
 
 	// Build mapping from PointInJourneyPatternRef to ScheduledStopPointRef
-	for _, pointInterface := range journeyPattern.PointsInSequence.PointInJourneyPatternOrStopPointInJourneyPatternOrTimingPointInJourneyPattern {
-		if stopPoint, ok := pointInterface.(*model.StopPointInJourneyPattern); ok {
-			r.pointInJourneyPatternToScheduledStopPoint[stopPoint.ID] = stopPoint.ScheduledStopPointRef
+	for _, stopPoint := range journeyPattern.PointsInSequence.StopPoints() {
+		r.pointInJourneyPatternToScheduledStopPoint[stopPoint.ID] = string(stopPoint.ScheduledStopPointRef)
+		if _, seen := r.stopPointInJourneyPatterns[stopPoint.ID]; !seen {
+			r.stopPointInJourneyPatterns[stopPoint.ID] = stopPoint
 		}
 	}
 }
@@ -423,4 +444,53 @@ func (r *DefaultNetexRepository) GetHeadwayJourneyGroups() []*model.HeadwayJourn
 // GetHeadwayJourneyGroupById returns a headway journey group by ID
 func (r *DefaultNetexRepository) GetHeadwayJourneyGroupById(id string) *model.HeadwayJourneyGroup {
 	return r.headwayJourneyGroups[id]
+}
+
+// applyStopAssignment copies an assignment's quay and stop place onto its scheduled stop point.
+func applyStopAssignment(ssp *model.ScheduledStopPoint, a *model.PassengerStopAssignment) {
+	if ssp.QuayRef == "" {
+		ssp.QuayRef = string(a.QuayRef)
+	}
+	if ssp.StopPlaceRef == "" {
+		ssp.StopPlaceRef = string(a.StopPlaceRef)
+	}
+}
+
+// addNestedQuays stores the quays written inside a stop place and links each to it.
+func (r *DefaultNetexRepository) addNestedQuays(sp *model.StopPlace) {
+	if sp.Quays == nil {
+		return
+	}
+	for i := range sp.Quays.Quay {
+		q := &sp.Quays.Quay[i]
+		if q.ID == "" {
+			continue
+		}
+		r.quays[q.ID] = q
+		if _, linked := r.stopPlaceByQuayId[q.ID]; !linked {
+			r.stopPlaceByQuayId[q.ID] = sp
+			r.quaysByStopPlace[sp.ID] = append(r.quaysByStopPlace[sp.ID], q)
+		}
+	}
+}
+
+// GetStopPlaceById returns a stop place by ID
+func (r *DefaultNetexRepository) GetStopPlaceById(id string) *model.StopPlace {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.stopPlaces[id]
+}
+
+// GetQuaysByStopPlaceId returns the quays of a stop place
+func (r *DefaultNetexRepository) GetQuaysByStopPlaceId(id string) []*model.Quay {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.quaysByStopPlace[id]
+}
+
+// GetOperatingPeriodById returns an operating period by ID
+func (r *DefaultNetexRepository) GetOperatingPeriodById(id string) *model.OperatingPeriod {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.operatingPeriods[id]
 }

@@ -296,7 +296,7 @@ func (p *DefaultFrequencyProducer) resolveStopID(stopPoint *model.StopPointInJou
 
 	// Try to resolve through scheduled stop point
 	if stopPoint.ScheduledStopPointRef != "" {
-		if ssp := p.netexRepo.GetScheduledStopPointById(stopPoint.ScheduledStopPointRef); ssp != nil {
+		if ssp := p.netexRepo.GetScheduledStopPointById(string(stopPoint.ScheduledStopPointRef)); ssp != nil {
 			if ssp.QuayRef != "" {
 				return ssp.QuayRef
 			}

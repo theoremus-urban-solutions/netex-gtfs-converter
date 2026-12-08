@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/theoremus-urban-solutions/netex-gtfs-converter/model"
+	"github.com/theoremus-urban-solutions/netex-gtfs-converter/producer"
 	"github.com/theoremus-urban-solutions/netex-gtfs-converter/repository"
 )
 
@@ -46,7 +47,7 @@ func (m *mockRouteProducer) Produce(line *model.Line) (*model.GtfsRoute, error) 
 	}
 	return &model.GtfsRoute{
 		RouteID:        line.ID,
-		AgencyID:       line.AuthorityRef,
+		AgencyID:       string(line.AuthorityRef),
 		RouteShortName: line.ShortName,
 		RouteLongName:  line.Name,
 		RouteType:      3, // Bus
@@ -831,7 +832,7 @@ func TestEnhancedGtfsExporter_MaxErrorsPerEntity(t *testing.T) {
 		if err := exporter.netexRepository.SaveEntity(authority); err != nil {
 			t.Fatal(err)
 		}
-		line := &model.Line{ID: fmt.Sprintf("line%d", i), AuthorityRef: fmt.Sprintf("test%d", i)}
+		line := &model.Line{ID: fmt.Sprintf("line%d", i), AuthorityRef: model.Ref(fmt.Sprintf("test%d", i))}
 		if err := exporter.netexRepository.SaveEntity(line); err != nil {
 			t.Fatal(err)
 		}
@@ -917,16 +918,13 @@ func TestEnhancedGtfsExporter_ServiceJourneyProcessing(t *testing.T) {
 	}
 
 	// Create service journey with minimal required data
+	dayTypes, passingTimes := runnableJourney(t, exporter.netexRepository, &model.JourneyPattern{ID: "jp1"})
 	sj := &model.ServiceJourney{
 		ID:                "sj1",
 		LineRef:           model.ServiceJourneyLineRef{Ref: "line1"},
 		JourneyPatternRef: model.ServiceJourneyPatternRef{Ref: "jp1"},
-		PassingTimes: &model.PassingTimes{
-			TimetabledPassingTime: []model.TimetabledPassingTime{
-				{ArrivalTime: "10:00:00", DepartureTime: "10:00:00"},
-				{ArrivalTime: "10:10:00", DepartureTime: "10:10:00"},
-			},
-		},
+		DayTypes:          dayTypes,
+		PassingTimes:      passingTimes,
 	}
 	if err := exporter.netexRepository.SaveEntity(sj); err != nil {
 		t.Fatal(err)
@@ -964,21 +962,30 @@ func TestEnhancedGtfsExporter_CalendarGeneration(t *testing.T) {
 	stopAreaRepo := repository.NewDefaultStopAreaRepository()
 	exporter := NewEnhancedGtfsExporter("TEST", stopAreaRepo)
 
-	// Test calendar generation with recovery
-	err := exporter.convertCalendarsWithRecovery()
-	if err != nil {
+	// A day type running on two days of a period, one of them taken away again.
+	for _, e := range []interface{}{
+		&model.DayType{ID: "dt1"},
+		&model.OperatingPeriod{ID: "op1", FromDate: "2026-12-07T00:00:00", ToDate: "2026-12-09T00:00:00", ValidDayBits: "101"},
+		&model.DayTypeAssignment{ID: "a1", DayTypeRef: "dt1", OperatingPeriodRef: "op1", IsAvailable: true},
+		&model.DayTypeAssignment{ID: "a2", DayTypeRef: "dt1", Date: "2026-12-09", IsAvailable: false},
+	} {
+		if err := exporter.netexRepository.SaveEntity(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sj := &model.ServiceJourney{ID: "sj1", DayTypes: &model.DayTypes{DayTypeRef: []model.Ref{"dt1"}}}
+	if id, ok := exporter.serviceForJourney(sj); !ok || id != "dt1" {
+		t.Fatalf("serviceForJourney() = %q, %v; want dt1, true", id, ok)
+	}
+
+	if err := exporter.convertCalendarsWithRecovery(); err != nil {
 		t.Errorf("convertCalendarsWithRecovery() failed: %v", err)
 	}
 
-	// Check that calendar was created
 	result := exporter.GetConversionResult()
-	if result.ProcessedCount["calendar"] == 0 {
-		t.Error("Should have processed at least one calendar")
-	}
-
-	// Should also have calendar dates (holidays)
-	if result.ProcessedCount["calendardate"] == 0 {
-		t.Error("Should have processed calendar dates")
+	if result.ProcessedCount["calendar"] != 1 || result.ProcessedCount["calendardate"] != 1 {
+		t.Errorf("processed calendar=%d calendardate=%d, want 1 and 1",
+			result.ProcessedCount["calendar"], result.ProcessedCount["calendardate"])
 	}
 }
 
@@ -1433,21 +1440,15 @@ func TestEnhancedGtfsExporter_ComplexServiceJourney(t *testing.T) {
 		Name:     "Test Journey Pattern",
 		RouteRef: "route1",
 	}
-	if err := exporter.netexRepository.SaveEntity(journeyPattern); err != nil {
-		t.Fatal(err)
-	}
+	dayTypes, passingTimes := runnableJourney(t, exporter.netexRepository, journeyPattern)
 
 	// Service journey with both direct LineRef and JourneyPatternRef
 	sj := &model.ServiceJourney{
 		ID:                "sj1",
 		LineRef:           model.ServiceJourneyLineRef{Ref: "line1"},
 		JourneyPatternRef: model.ServiceJourneyPatternRef{Ref: "jp1"},
-		PassingTimes: &model.PassingTimes{
-			TimetabledPassingTime: []model.TimetabledPassingTime{
-				{ArrivalTime: "10:00:00", DepartureTime: "10:00:00"},
-				{ArrivalTime: "10:10:00", DepartureTime: "10:10:00"},
-			},
-		},
+		DayTypes:          dayTypes,
+		PassingTimes:      passingTimes,
 	}
 	if err := exporter.netexRepository.SaveEntity(sj); err != nil {
 		t.Fatal(err)
@@ -1652,7 +1653,7 @@ func TestDefaultGtfsExporter_ConvertServicesWithCalendars(t *testing.T) {
 		ID:      "sj1",
 		LineRef: model.ServiceJourneyLineRef{Ref: "line1"},
 		DayTypes: &model.DayTypes{
-			DayTypeRef: []string{"dt1", "dt2"},
+			DayTypeRef: []model.Ref{"dt1", "dt2"},
 		},
 	}
 	if err := exporter.netexRepository.SaveEntity(sj); err != nil {
@@ -1726,45 +1727,56 @@ func TestEnhancedGtfsExporter_ConvertStopTimesForTrip(t *testing.T) {
 	stopAreaRepo := repository.NewDefaultStopAreaRepository()
 	exporter := NewEnhancedGtfsExporter("TEST", stopAreaRepo)
 
-	// Create test data
-	quay1 := &model.Quay{
-		ID:   "quay1",
-		Name: "Platform 1",
-		Centroid: &model.Centroid{
-			Location: &model.Location{Latitude: 60.0, Longitude: 10.0},
+	jp := &model.JourneyPattern{ID: "jp1", PointsInSequence: &model.PointsInSequence{
+		PointInJourneyPatternOrStopPointInJourneyPatternOrTimingPointInJourneyPattern: []interface{}{
+			&model.StopPointInJourneyPattern{ID: "p1", Order: 1, ScheduledStopPointRef: "ssp1", ForBoarding: true, ForAlighting: false},
+			&model.StopPointInJourneyPattern{ID: "p2", Order: 2, ScheduledStopPointRef: "ssp2", ForBoarding: true, ForAlighting: true},
+			&model.StopPointInJourneyPattern{ID: "p3", Order: 3, ScheduledStopPointRef: "ssp1", ForBoarding: false, ForAlighting: true},
 		},
-	}
-	quay2 := &model.Quay{
-		ID:   "quay2",
-		Name: "Platform 2",
-		Centroid: &model.Centroid{
-			Location: &model.Location{Latitude: 60.01, Longitude: 10.01},
-		},
-	}
-	if err := exporter.netexRepository.SaveEntity(quay1); err != nil {
-		t.Fatal(err)
-	}
-	if err := exporter.netexRepository.SaveEntity(quay2); err != nil {
-		t.Fatal(err)
+	}}
+	for _, e := range []interface{}{
+		&model.Quay{ID: "quay1", Centroid: &model.Centroid{Location: &model.Location{Latitude: 60.0, Longitude: 10.0}}},
+		&model.Quay{ID: "quay2", Centroid: &model.Centroid{Location: &model.Location{Latitude: 60.01, Longitude: 10.01}}},
+		&model.ScheduledStopPoint{ID: "ssp1"},
+		&model.ScheduledStopPoint{ID: "ssp2"},
+		&model.PassengerStopAssignment{ID: "psa1", ScheduledStopPointRef: "ssp1", QuayRef: "quay1"},
+		&model.PassengerStopAssignment{ID: "psa2", ScheduledStopPointRef: "ssp2", QuayRef: "quay2"},
+		jp,
+	} {
+		if err := exporter.netexRepository.SaveEntity(e); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	sj := &model.ServiceJourney{
 		ID: "sj1",
 		PassingTimes: &model.PassingTimes{
 			TimetabledPassingTime: []model.TimetabledPassingTime{
-				{ArrivalTime: "", DepartureTime: "08:00:00"}, // First stop - departure only
-				{ArrivalTime: "08:05:00", DepartureTime: "08:06:00"},
-				{ArrivalTime: "08:10:00", DepartureTime: ""}, // Last stop - arrival only
+				{PointInJourneyPatternRef: "p1", DepartureTime: "23:50:00"},
+				{PointInJourneyPatternRef: "p2", ArrivalTime: "23:58:00", DepartureTime: "00:01:00", DepartureDayOffset: 1},
+				{PointInJourneyPatternRef: "p3", ArrivalTime: "00:10:00", ArrivalDayOffset: 1},
 			},
 		},
 	}
-
 	trip := &model.Trip{TripID: "trip1", ServiceID: "service1"}
 
-	// Test stop times conversion
-	err := exporter.convertStopTimesForTrip(sj, trip, nil)
-	if err != nil {
-		t.Errorf("convertStopTimesForTrip() failed: %v", err)
+	got, problems, err := exporter.stopTimesForTrip(sj, trip, jp, nil)
+	if err != nil || len(problems) != 0 {
+		t.Fatalf("stopTimesForTrip() err=%v problems=%v", err, problems)
+	}
+	want := []string{
+		"1 quay1 23:50:00 23:50:00 0 1",
+		"2 quay2 23:58:00 24:01:00 0 0",
+		"3 quay1 24:10:00 24:10:00 1 0",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d stop times, want %d", len(got), len(want))
+	}
+	for i, st := range got {
+		row := fmt.Sprintf("%d %s %s %s %s %s", st.StopSequence, st.StopID, st.ArrivalTime, st.DepartureTime, st.PickupType, st.DropOffType)
+		if row != want[i] {
+			t.Errorf("stop time %d = %q, want %q", i+1, row, want[i])
+		}
 	}
 }
 
@@ -1781,5 +1793,35 @@ func TestEnhancedGtfsExporter_NoServiceJourneys(t *testing.T) {
 	result := exporter.GetConversionResult()
 	if len(result.Warnings) == 0 {
 		t.Error("Should have warned about no service journeys")
+	}
+}
+
+// runnableJourney saves a day type with one service day and two stops on jp, and returns what a journey on jp needs.
+func runnableJourney(t *testing.T, repo producer.NetexRepository, jp *model.JourneyPattern) (*model.DayTypes, *model.PassingTimes) {
+	t.Helper()
+	jp.PointsInSequence = &model.PointsInSequence{
+		PointInJourneyPatternOrStopPointInJourneyPatternOrTimingPointInJourneyPattern: []interface{}{
+			&model.StopPointInJourneyPattern{ID: jp.ID + "-p1", Order: 1, ScheduledStopPointRef: "ssp1", ForBoarding: true, ForAlighting: true},
+			&model.StopPointInJourneyPattern{ID: jp.ID + "-p2", Order: 2, ScheduledStopPointRef: "ssp2", ForBoarding: true, ForAlighting: true},
+		},
+	}
+	for _, e := range []interface{}{
+		&model.DayType{ID: "dt1"},
+		&model.DayTypeAssignment{ID: "dta1", DayTypeRef: "dt1", Date: "2026-12-08", IsAvailable: true},
+		&model.ScheduledStopPoint{ID: "ssp1"},
+		&model.ScheduledStopPoint{ID: "ssp2"},
+		&model.PassengerStopAssignment{ID: "psa1", ScheduledStopPointRef: "ssp1", QuayRef: "quay1"},
+		&model.PassengerStopAssignment{ID: "psa2", ScheduledStopPointRef: "ssp2", QuayRef: "quay2"},
+		jp,
+	} {
+		if err := repo.SaveEntity(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return &model.DayTypes{DayTypeRef: []model.Ref{"dt1"}}, &model.PassingTimes{
+		TimetabledPassingTime: []model.TimetabledPassingTime{
+			{PointInJourneyPatternRef: model.Ref(jp.ID + "-p1"), ArrivalTime: "10:00:00", DepartureTime: "10:00:00"},
+			{PointInJourneyPatternRef: model.Ref(jp.ID + "-p2"), ArrivalTime: "10:10:00", DepartureTime: "10:10:00"},
+		},
 	}
 }

@@ -342,154 +342,49 @@ func (e *EnhancedGtfsExporter) convertAgenciesWithRecovery() error {
 	return nil
 }
 
-// convertStopsWithRecovery converts stops with error recovery
+// convertStopsWithRecovery converts quays and stop places to GTFS stops; every stop is written, used or not.
 func (e *EnhancedGtfsExporter) convertStopsWithRecovery(exportOnlyUsedStops bool) error {
-	seenStations := make(map[string]bool)
-	quays := e.stopAreaRepository.GetAllQuays()
-	if len(quays) == 0 {
-		quays = e.netexRepository.GetAllQuays()
+	stops, folded, differing, err := e.buildStops(func(kind, id string, perr error) bool {
+		e.conversionResult.AddError("stops", kind, id, perr, true)
+		e.incrementErrorCount(kind)
+		return e.continueOnError
+	})
+	if err != nil {
+		return err
 	}
-
-	if len(quays) == 0 {
+	if len(stops) == 0 && folded == 0 {
 		e.conversionResult.AddWarning("stops", "quay", "all", "No quays found")
 		return nil
 	}
 
-	stopPlaces := make(map[string]*model.StopPlace)
-	if sps := e.netexRepository.GetAllStopPlaces(); len(sps) > 0 {
-		for _, sp := range sps {
-			if sp != nil {
-				stopPlaces[sp.ID] = sp
-			}
+	for _, b := range stops {
+		if e.shouldSkipDueToErrors(b.kind) {
+			continue
 		}
+		if b.stop.StopLat == 0 && b.stop.StopLon == 0 {
+			e.conversionResult.AddError("stops", b.kind, b.stop.StopID, fmt.Errorf("%s location is required", b.kind), true)
+			e.incrementErrorCount(b.kind)
+			continue
+		}
+		if err := e.gtfsRepository.SaveEntity(b.stop); err != nil {
+			e.conversionResult.AddError("stops", b.kind, b.stop.StopID, err, true)
+			e.incrementErrorCount(b.kind)
+			if !e.continueOnError {
+				return err
+			}
+			continue
+		}
+		e.conversionResult.IncrementProcessed(b.kind)
 	}
 
-	// Process parent stations first
-	for _, quay := range quays {
-		if e.shouldSkipDueToErrors("quay") {
-			continue
-		}
-
-		if quay == nil {
-			e.conversionResult.IncrementSkipped("quay")
-			continue
-		}
-
-		sp := e.stopAreaRepository.GetStopPlaceByQuayId(quay.ID)
-		if sp == nil {
-			// Try to find in netex repo
-			for _, cand := range stopPlaces {
-				if cand.Quays != nil {
-					for i := range cand.Quays.Quay {
-						if cand.Quays.Quay[i].ID == quay.ID {
-							sp = cand
-							break
-						}
-					}
-				}
-				if sp != nil {
-					break
-				}
-			}
-		}
-
-		if sp != nil && !seenStations[sp.ID] {
-			// Validate and recover stop place data
-			validatedStopPlace, ok := e.recoveryManager.ValidateAndRecover("stopplace", sp.ID, sp,
-				func(data interface{}) error {
-					stopPlace := data.(*model.StopPlace)
-					if stopPlace.Centroid == nil || stopPlace.Centroid.Location == nil {
-						return fmt.Errorf("stop place location is required")
-					}
-					return nil
-				})
-
-			if !ok {
-				e.incrementErrorCount("stopplace")
-				e.conversionResult.AddWarning("stops", "stopplace", sp.ID, "Skipping invalid stop place")
-				continue
-			}
-
-			sp = validatedStopPlace.(*model.StopPlace)
-
-			station, err := e.stopProducer.ProduceStopFromStopPlace(sp)
-			if err != nil {
-				recoveredStation, recovered := e.recoveryManager.TryRecover("stops", "stopplace", sp.ID, err, sp)
-				if recovered && recoveredStation != nil {
-					station = recoveredStation.(*model.Stop)
-				} else {
-					e.incrementErrorCount("stopplace")
-					if !e.continueOnError {
-						return err
-					}
-					continue
-				}
-			}
-
-			if station != nil {
-				if err := e.gtfsRepository.SaveEntity(station); err != nil {
-					e.conversionResult.AddError("stops", "stopplace", sp.ID, err, true)
-					e.incrementErrorCount("stopplace")
-				} else {
-					e.conversionResult.IncrementProcessed("stopplace")
-				}
-			}
-			seenStations[sp.ID] = true
-		}
+	if folded > 0 {
+		e.conversionResult.AddWarning("stops", "stopplace", "all",
+			fmt.Sprintf("%d stop places with one quay written as that quay", folded))
 	}
-
-	// Process quays/platforms
-	for _, quay := range quays {
-		if e.shouldSkipDueToErrors("quay") {
-			continue
-		}
-
-		if quay == nil {
-			e.conversionResult.IncrementSkipped("quay")
-			continue
-		}
-
-		// Validate and recover quay data
-		validatedQuay, ok := e.recoveryManager.ValidateAndRecover("quay", quay.ID, quay,
-			func(data interface{}) error {
-				q := data.(*model.Quay)
-				if q.Centroid == nil || q.Centroid.Location == nil {
-					return fmt.Errorf("quay location is required")
-				}
-				return nil
-			})
-
-		if !ok {
-			e.incrementErrorCount("quay")
-			continue
-		}
-
-		quay = validatedQuay.(*model.Quay)
-
-		stop, err := e.stopProducer.ProduceStopFromQuay(quay)
-		if err != nil {
-			recoveredStop, recovered := e.recoveryManager.TryRecover("stops", "quay", quay.ID, err, quay)
-			if recovered && recoveredStop != nil {
-				stop = recoveredStop.(*model.Stop)
-			} else {
-				e.incrementErrorCount("quay")
-				if !e.continueOnError {
-					return err
-				}
-				continue
-			}
-		}
-
-		if stop != nil {
-			if err := e.gtfsRepository.SaveEntity(stop); err != nil {
-				e.conversionResult.AddError("stops", "quay", quay.ID, err, true)
-				e.incrementErrorCount("quay")
-			} else {
-				e.conversionResult.IncrementProcessed("quay")
-			}
-		}
+	for _, id := range differing {
+		e.conversionResult.AddWarning("stops", "stopplace", id,
+			"Stop place with one quay written as that quay: its own name or position is left out")
 	}
-
 	return nil
 }
 
@@ -563,7 +458,7 @@ func (e *EnhancedGtfsExporter) convertRoutesWithRecovery() error {
 			}
 		}
 
-		if route.RouteType == 0 {
+		if route.RouteType == int(model.Tram) && line.TransportMode != "tram" {
 			// Apply default route type (bus)
 			route.RouteType = 3
 			e.conversionResult.AddWarning("routes", "line", line.ID, "Applied default route type (bus)")
@@ -584,9 +479,9 @@ func (e *EnhancedGtfsExporter) convertRoutesWithRecovery() error {
 	return nil
 }
 
-// convertServicesWithRecovery converts services with error recovery
+// convertServicesWithRecovery converts service journeys to trips and stop times; each journey left out is named in the report.
 func (e *EnhancedGtfsExporter) convertServicesWithRecovery() error {
-	serviceJourneys := e.netexRepository.GetServiceJourneys()
+	serviceJourneys := e.sortedServiceJourneys()
 
 	if len(serviceJourneys) == 0 {
 		e.conversionResult.AddWarning("services", "servicejourney", "all", "No service journeys found")
@@ -603,136 +498,90 @@ func (e *EnhancedGtfsExporter) convertServicesWithRecovery() error {
 			continue
 		}
 
-		// Try to process service journey with recovery
 		if err := e.processServiceJourneyWithRecovery(sj); err != nil && !e.continueOnError {
 			return err
 		}
 	}
 
+	for _, stop := range e.fallbackStops() {
+		if err := e.gtfsRepository.SaveEntity(stop); err != nil {
+			e.conversionResult.AddError("stops", "stop", stop.StopID, err, true)
+			continue
+		}
+		e.conversionResult.IncrementProcessed("stop")
+		e.conversionResult.AddWarning("stops", "scheduledstoppoint", stop.StopID,
+			"No quay or stop place assigned: written as a stop of its own")
+	}
 	return nil
 }
 
-// processServiceJourneyWithRecovery processes a single service journey with recovery
+// processServiceJourneyWithRecovery turns one service journey into a trip with its stop times.
 func (e *EnhancedGtfsExporter) processServiceJourneyWithRecovery(sj *model.ServiceJourney) error {
-
-	// Validate and recover service journey data
-	validatedSJ, ok := e.recoveryManager.ValidateAndRecover("servicejourney", sj.ID, sj,
-		func(data interface{}) error {
-			serviceJourney := data.(*model.ServiceJourney)
-			// Check direct LineRef first
-			if serviceJourney.LineRef.Ref != "" {
-				return nil
-			}
-			// If no direct LineRef, try to resolve through JourneyPattern → Route → Line
-			if serviceJourney.JourneyPatternRef.Ref != "" {
-				jp := e.netexRepository.GetJourneyPatternById(serviceJourney.JourneyPatternRef.Ref)
-				if jp != nil && jp.RouteRef != "" {
-					// We have a route reference, this should be sufficient for processing
-					return nil
-				}
-			}
-			return fmt.Errorf("service journey must reference a line directly or through journey pattern")
-		})
-
-	if !ok {
-		e.incrementErrorCount("servicejourney")
-		return nil
-	}
-
-	sj = validatedSJ.(*model.ServiceJourney)
-
-	// Resolve journey pattern with recovery
 	jp := e.netexRepository.GetJourneyPatternById(sj.JourneyPatternRef.Ref)
-	if jp == nil {
+	if jp == nil && sj.JourneyPatternRef.Ref != "" {
 		e.conversionResult.AddWarning("services", "servicejourney", sj.ID,
 			fmt.Sprintf("Journey pattern %s not found", sj.JourneyPatternRef.Ref))
-		// Continue without journey pattern - some features will be limited
 	}
 
-	// Resolve LineRef (either direct or through JourneyPattern → Route)
-	var lineRef string
-	if sj.LineRef.Ref != "" {
-		lineRef = sj.LineRef.Ref
-	} else if jp != nil && jp.RouteRef != "" {
-		// Get route by ID and extract its LineRef
-		route := e.netexRepository.GetRouteById(jp.RouteRef)
-		if route != nil {
-			lineRef = route.LineRef.Ref
-		}
-	}
-
+	lineRef := e.lineRefForJourney(sj, jp)
 	if lineRef == "" {
-		e.conversionResult.AddError("services", "servicejourney", sj.ID,
-			fmt.Errorf("could not resolve line reference"), true)
+		e.conversionResult.AddError("validation", "servicejourney", sj.ID,
+			fmt.Errorf("service journey must reference a line directly or through journey pattern"), true)
 		e.incrementErrorCount("servicejourney")
 		return nil
 	}
 
-	// Find GTFS route
-	gtfsRoute := e.lineIdToGtfsRoute[lineRef]
-	if gtfsRoute == nil {
-		// Try to create route on the fly with recovery
-		for _, line := range e.netexRepository.GetLines() {
-			if line != nil && line.ID == lineRef {
-				route, err := e.routeProducer.Produce(line)
-				if err != nil {
-					recoveredRoute, recovered := e.recoveryManager.TryRecover("routes", "line", line.ID, err, line)
-					if recovered && recoveredRoute != nil {
-						route = recoveredRoute.(*model.GtfsRoute)
-					} else {
-						break
-					}
-				}
-				if route != nil {
-					if err := e.gtfsRepository.SaveEntity(route); err == nil {
-						e.lineIdToGtfsRoute[line.ID] = route
-						gtfsRoute = route
-					}
-				}
-				break
-			}
-		}
-	}
-
-	if gtfsRoute == nil {
+	gtfsRoute, err := e.routeForLine(lineRef)
+	if err != nil || gtfsRoute == nil {
 		e.conversionResult.AddError("services", "servicejourney", sj.ID,
 			fmt.Errorf("could not resolve route for line %s", lineRef), true)
 		e.incrementErrorCount("servicejourney")
 		return nil
 	}
 
-	// Resolve NeTEx route for the service journey
-	var netexRoute *model.Route
-	// Note: Route resolution would need to be implemented in repository
+	if sj.ServiceAlteration == "cancelled" {
+		e.conversionResult.AddWarning("services", "servicejourney", sj.ID, "Cancelled journey left out")
+		e.conversionResult.IncrementSkipped("servicejourney")
+		return nil
+	}
 
-	// Get destination display for trip headsign
-	var destinationDisplay *model.DestinationDisplay
-	// Note: Destination display resolution would need to be implemented
+	serviceID, ok := e.serviceForJourney(sj)
+	if !ok {
+		e.conversionResult.AddWarning("services", "servicejourney", sj.ID,
+			"No service day in its day types: journey left out")
+		e.conversionResult.IncrementSkipped("servicejourney")
+		return nil
+	}
 
-	// Skip shape generation to avoid invalid coordinates
-	var shapeID string
-	// Shape generation disabled to prevent GTFS validation errors with placeholder coordinates
-
-	// Create trip with recovery
 	trip, err := e.tripProducer.Produce(producer.TripInput{
 		ServiceJourney:     sj,
-		NetexRoute:         netexRoute,
 		GtfsRoute:          gtfsRoute,
-		ShapeID:            shapeID,
-		DestinationDisplay: destinationDisplay,
+		DestinationDisplay: e.headsignForPattern(jp),
 	})
-
 	if err != nil {
 		recoveredTrip, recovered := e.recoveryManager.TryRecover("services", "servicejourney", sj.ID, err, sj)
-		if recovered && recoveredTrip != nil {
-			trip = recoveredTrip.(*model.Trip)
-		} else {
+		if !recovered || recoveredTrip == nil {
 			e.incrementErrorCount("servicejourney")
 			return nil
 		}
+		trip = recoveredTrip.(*model.Trip)
 	}
-
 	if trip == nil {
+		e.conversionResult.IncrementSkipped("servicejourney")
+		return nil
+	}
+	trip.ServiceID = serviceID
+
+	stopTimes, problems, err := e.stopTimesForTrip(sj, trip, jp, nil)
+	if err != nil {
+		problems = append(problems, err.Error())
+	}
+	for _, p := range problems {
+		e.conversionResult.AddWarning("stoptimes", "servicejourney", sj.ID, p)
+	}
+	if len(stopTimes) < 2 {
+		e.conversionResult.AddWarning("services", "servicejourney", sj.ID,
+			fmt.Sprintf("Only %d timed stops: journey left out", len(stopTimes)))
 		e.conversionResult.IncrementSkipped("servicejourney")
 		return nil
 	}
@@ -742,129 +591,34 @@ func (e *EnhancedGtfsExporter) processServiceJourneyWithRecovery(sj *model.Servi
 		e.incrementErrorCount("servicejourney")
 		return nil
 	}
-
-	// Generate stop times for this trip
-	if err := e.convertStopTimesForTrip(sj, trip, jp); err != nil {
-		e.conversionResult.AddWarning("services", "servicejourney", sj.ID,
-			fmt.Sprintf("Failed to generate stop times: %v", err))
+	for _, st := range stopTimes {
+		if err := e.gtfsRepository.SaveEntity(st); err != nil {
+			e.conversionResult.AddError("stoptimes", "servicejourney", sj.ID, err, true)
+			continue
+		}
+		e.conversionResult.IncrementProcessed("stoptime")
 	}
 
 	e.conversionResult.IncrementProcessed("servicejourney")
 	return nil
 }
 
-// convertStopTimesForTrip generates stop times for a trip from service journey passing times
-func (e *EnhancedGtfsExporter) convertStopTimesForTrip(sj *model.ServiceJourney, trip *model.Trip, jp *model.JourneyPattern) error {
-	if sj.PassingTimes == nil || len(sj.PassingTimes.TimetabledPassingTime) == 0 {
-		return fmt.Errorf("no passing times found for service journey %s", sj.ID)
-	}
-
-	// Use available quays from the netex repository as a fallback mapping
-	// This is a simple approach until we can properly implement the journey pattern mapping
-	allQuays := e.netexRepository.GetAllQuays()
-
-	for i, passingTime := range sj.PassingTimes.TimetabledPassingTime {
-		// Simple fallback: try to find a stop for this passing time using available quays
-		var stop *model.Stop
-		if i < len(allQuays) {
-			quay := allQuays[i]
-			if quay != nil {
-				if generatedStop, err := e.stopProducer.ProduceStopFromQuay(quay); err == nil && generatedStop != nil {
-					stop = generatedStop
-				}
+// convertCalendarsWithRecovery writes one calendar_dates row per day each used service runs.
+func (e *EnhancedGtfsExporter) convertCalendarsWithRecovery() error {
+	rows, services := e.calendarDates()
+	for _, cd := range rows {
+		if err := e.gtfsRepository.SaveEntity(cd); err != nil {
+			e.conversionResult.AddError("calendar", "calendardate", cd.ServiceID+" "+cd.Date, err, true)
+			if !e.continueOnError {
+				return err
 			}
-		}
-
-		if stop == nil {
-			e.conversionResult.AddWarning("stoptimes", "trip", trip.TripID,
-				fmt.Sprintf("Stop not found for passing time %d", i))
 			continue
 		}
-
-		// Convert time strings
-		arrivalTime := passingTime.ArrivalTime
-		departureTime := passingTime.DepartureTime
-
-		// Create stop time
-		stopTime := &model.StopTime{
-			TripID:            trip.TripID,
-			StopID:            stop.StopID,
-			StopSequence:      i + 1,
-			ArrivalTime:       arrivalTime,
-			DepartureTime:     departureTime,
-			PickupType:        "0",
-			DropOffType:       "0",
-			Timepoint:         "1",
-			ShapeDistTraveled: float64(i * 1000), // Generate increasing distances: 0m, 1000m, 2000m, etc.
-		}
-
-		// Handle departure-only (first stop) and arrival-only (last stop)
-		if stopTime.ArrivalTime == "" && stopTime.DepartureTime != "" {
-			stopTime.ArrivalTime = stopTime.DepartureTime
-		}
-		if stopTime.DepartureTime == "" && stopTime.ArrivalTime != "" {
-			stopTime.DepartureTime = stopTime.ArrivalTime
-		}
-
-		// Save stop time
-		if err := e.gtfsRepository.SaveEntity(stopTime); err != nil {
-			return fmt.Errorf("failed to save stop time: %w", err)
-		}
+		e.conversionResult.IncrementProcessed("calendardate")
 	}
-
-	return nil
-}
-
-// convertCalendarsWithRecovery converts calendars with error recovery
-func (e *EnhancedGtfsExporter) convertCalendarsWithRecovery() error {
-	// Create a default calendar for the service
-	// This is a simplified approach until we have full NeTEx calendar parsing
-	defaultCalendar := &model.Calendar{
-		ServiceID: "default_service",
-		Monday:    true,
-		Tuesday:   true,
-		Wednesday: true,
-		Thursday:  true,
-		Friday:    true,
-		Saturday:  true,
-		Sunday:    false,
-		StartDate: "20240101",
-		EndDate:   "20241231",
-	}
-
-	if err := e.gtfsRepository.SaveEntity(defaultCalendar); err != nil {
-		e.conversionResult.AddError("calendar", "calendar", "default_service", err, true)
-		if !e.continueOnError {
-			return err
-		}
-	} else {
+	for i := 0; i < services; i++ {
 		e.conversionResult.IncrementProcessed("calendar")
 	}
-
-	// Add some calendar dates (holidays/exceptions)
-	holidays := []string{
-		"20240101", // New Year
-		"20240315", // Sample holiday
-		"20240501", // Labor Day
-		"20240814", // Sample holiday
-		"20241225", // Christmas
-	}
-
-	for _, holiday := range holidays {
-		calendarDate := &model.CalendarDate{
-			ServiceID:     "default_service",
-			Date:          holiday,
-			ExceptionType: 2, // Service removed
-		}
-
-		if err := e.gtfsRepository.SaveEntity(calendarDate); err != nil {
-			e.conversionResult.AddWarning("calendar", "calendardate", holiday,
-				fmt.Sprintf("Failed to save calendar date: %v", err))
-		} else {
-			e.conversionResult.IncrementProcessed("calendardate")
-		}
-	}
-
 	return nil
 }
 
@@ -965,6 +719,7 @@ func (e *EnhancedGtfsExporter) addFeedInfoWithRecovery() error {
 		}
 
 		if feedInfo != nil {
+			e.dateFeedInfo(feedInfo)
 			if err := e.gtfsRepository.SaveEntity(feedInfo); err != nil {
 				e.conversionResult.AddError("feedinfo", "feedinfo", "default", err, true)
 			} else {

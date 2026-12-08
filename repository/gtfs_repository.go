@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -195,6 +196,7 @@ func (r *DefaultGtfsRepository) writeAgencies(zipWriter *zip.Writer) error {
 	for _, agency := range r.agencies {
 		agencies = append(agencies, agency)
 	}
+	sort.Slice(agencies, func(i, j int) bool { return agencies[i].AgencyID < agencies[j].AgencyID })
 
 	return r.writeCSV(zipWriter, "agency.txt", agencies)
 }
@@ -208,6 +210,7 @@ func (r *DefaultGtfsRepository) writeStops(zipWriter *zip.Writer) error {
 	for _, stop := range r.stops {
 		stops = append(stops, stop)
 	}
+	sort.Slice(stops, func(i, j int) bool { return stops[i].StopID < stops[j].StopID })
 
 	return r.writeCSV(zipWriter, "stops.txt", stops)
 }
@@ -221,6 +224,7 @@ func (r *DefaultGtfsRepository) writeRoutes(zipWriter *zip.Writer) error {
 	for _, route := range r.routes {
 		routes = append(routes, route)
 	}
+	sort.Slice(routes, func(i, j int) bool { return routes[i].RouteID < routes[j].RouteID })
 
 	return r.writeCSV(zipWriter, "routes.txt", routes)
 }
@@ -234,6 +238,7 @@ func (r *DefaultGtfsRepository) writeTrips(zipWriter *zip.Writer) error {
 	for _, trip := range r.trips {
 		trips = append(trips, trip)
 	}
+	sort.Slice(trips, func(i, j int) bool { return trips[i].TripID < trips[j].TripID })
 
 	return r.writeCSV(zipWriter, "trips.txt", trips)
 }
@@ -357,6 +362,10 @@ func (r *DefaultGtfsRepository) writeCSV(zipWriter *zip.Writer, filename string,
 		for j := 0; j < entity.NumField(); j++ {
 			field := entity.Field(j)
 			row[j] = r.getCSVFieldValue(field)
+			// A zero distance means none was given, so it is written empty.
+			if entityType.Field(j).Name == "ShapeDistTraveled" && field.Float() == 0 {
+				row[j] = ""
+			}
 		}
 
 		if err := csvWriter.Write(row); err != nil {

@@ -90,10 +90,15 @@ func (p *DefaultRouteProducer) Produce(line *model.Line) (*model.GtfsRoute, erro
 		}
 	}
 
+	desc := line.Description
 	// Ensure short and long names are different
 	if shortName == longName && longName != "" {
-		// If they're still the same, clear the short name to avoid duplication
-		shortName = ""
+		if desc != "" {
+			// EPIP puts the short name in Name and the long name in Description.
+			longName, desc = desc, ""
+		} else {
+			shortName = ""
+		}
 	}
 
 	return &model.GtfsRoute{
@@ -101,7 +106,7 @@ func (p *DefaultRouteProducer) Produce(line *model.Line) (*model.GtfsRoute, erro
 		AgencyID:       p.netexRepository.GetAuthorityIdForLine(line),
 		RouteShortName: shortName,
 		RouteLongName:  longName,
-		RouteDesc:      line.Description,
+		RouteDesc:      desc,
 		RouteType:      gtfsType,
 		RouteURL:       line.URL,
 		RouteColor:     valueOrEmpty(line.Presentation, func(p *model.Presentation) string { return p.Colour }),
@@ -286,7 +291,7 @@ func (p *DefaultStopTimeProducer) Produce(input StopTimeInput) (*model.StopTime,
 
 	// Resolve stop_id from PointInJourneyPatternRef → ScheduledStopPointRef → QuayRef/StopPlaceRef
 	if input.TimetabledPassingTime.PointInJourneyPatternRef != "" {
-		pjpRef := input.TimetabledPassingTime.PointInJourneyPatternRef
+		pjpRef := string(input.TimetabledPassingTime.PointInJourneyPatternRef)
 		sspRef := p.netexRepository.GetScheduledStopPointRefByPointInJourneyPatternRef(pjpRef)
 		if sspRef != "" {
 			// Look up ScheduledStopPoint to get QuayRef or StopPlaceRef
@@ -430,7 +435,7 @@ func (p *DefaultServiceCalendarDateProducer) Produce(serviceID string, dayTypeAs
 		if assignment.OperatingDayRef != "" {
 			// The operating day ref might need to be resolved to an actual date
 			// For now, assume it's in YYYYMMDD format or can be converted
-			dateStr := assignment.OperatingDayRef
+			dateStr := string(assignment.OperatingDayRef)
 
 			// If it's not in YYYYMMDD format, try to parse and convert
 			if len(dateStr) == 10 && (dateStr[4] == '-' || dateStr[4] == '/') {
@@ -517,8 +522,8 @@ func (p *DefaultTransferProducer) Produce(interchange *model.ServiceJourneyInter
 	}
 
 	transfer := &model.Transfer{
-		FromStopID: interchange.FromPointRef,
-		ToStopID:   interchange.ToPointRef,
+		FromStopID: string(interchange.FromPointRef),
+		ToStopID:   string(interchange.ToPointRef),
 	}
 
 	// Set transfer type based on NeTEx properties
@@ -556,8 +561,8 @@ func (p *DefaultTransferProducer) Produce(interchange *model.ServiceJourneyInter
 	// This would require additional lookup logic in a full implementation
 	transfer.FromRouteID = ""
 	transfer.ToRouteID = ""
-	transfer.FromTripID = interchange.FromJourneyRef
-	transfer.ToTripID = interchange.ToJourneyRef
+	transfer.FromTripID = string(interchange.FromJourneyRef)
+	transfer.ToTripID = string(interchange.ToJourneyRef)
 
 	return transfer, nil
 }
@@ -591,11 +596,6 @@ func (p *DefaultFeedInfoProducer) ProduceFeedInfo() (*model.FeedInfo, error) {
 		FeedContactEmail:  "",
 		FeedContactURL:    "",
 	}
-
-	// Set date range - would typically be calculated from actual service dates
-	// For now, use reasonable defaults
-	feedInfo.FeedStartDate = "20240101"
-	feedInfo.FeedEndDate = "20251231"
 
 	return feedInfo, nil
 }

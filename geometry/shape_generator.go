@@ -120,7 +120,7 @@ func (sg *ShapeGenerator) extractStopLocations(journeyPattern *model.JourneyPatt
 // resolveStopLocation resolves the geographic location of a stop
 func (sg *ShapeGenerator) resolveStopLocation(stopPoint *model.StopPointInJourneyPattern, repo NetexRepositoryInterface) (Point, error) {
 	// Get scheduled stop point reference
-	sspRef := stopPoint.ScheduledStopPointRef
+	sspRef := string(stopPoint.ScheduledStopPointRef)
 	if sspRef == "" {
 		return Point{}, fmt.Errorf("no scheduled stop point reference")
 	}

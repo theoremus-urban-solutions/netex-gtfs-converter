@@ -61,6 +61,7 @@ type DefaultGtfsExporter struct {
 
 	// internal cache
 	lineIdToGtfsRoute map[string]*model.GtfsRoute
+	epip              *epipState
 }
 
 // NewDefaultGtfsExporter creates a new default GTFS exporter
@@ -135,8 +136,7 @@ func (e *DefaultGtfsExporter) ConvertStopsToGtfs() (io.Reader, error) {
 
 // loadNetex loads NeTEx data into the repository
 func (e *DefaultGtfsExporter) loadNetex(netexData io.Reader) error {
-	loaderImpl := loader.NewDefaultNetexDatasetLoader()
-	return loaderImpl.Load(netexData, e.netexRepository)
+	return loader.NewStreamingNetexDatasetLoader().Load(netexData, e.netexRepository)
 }
 
 // convertNetexToGtfs orchestrates the conversion process
@@ -229,62 +229,15 @@ func (e *DefaultGtfsExporter) convertAgencies() error {
 	return nil
 }
 
-// convertStops converts NeTEx stops to GTFS stops
+// convertStops converts NeTEx quays and stop places to GTFS stops; every stop is written, used or not.
 func (e *DefaultGtfsExporter) convertStops(exportOnlyUsedStops bool) error {
-	// Export stations (StopPlace) as parent stops where present, then quays as platforms
-	// Use StopAreaRepository if provided; else fall back to NetexRepository
-	seenStations := make(map[string]bool)
-	quays := e.stopAreaRepository.GetAllQuays()
-	if len(quays) == 0 {
-		quays = e.netexRepository.GetAllQuays()
+	stops, _, _, err := e.buildStops(nil)
+	if err != nil {
+		return err
 	}
-	stopPlaces := make(map[string]*model.StopPlace)
-	// try to populate stop places for parent station emission
-	if sps := e.netexRepository.GetAllStopPlaces(); len(sps) > 0 {
-		for _, sp := range sps {
-			stopPlaces[sp.ID] = sp
-		}
-	}
-	for _, quay := range quays {
-		sp := e.stopAreaRepository.GetStopPlaceByQuayId(quay.ID)
-		if sp == nil {
-			// try netex repo if stop area repo cannot resolve
-			for _, cand := range stopPlaces {
-				if cand.Quays != nil {
-					for i := range cand.Quays.Quay {
-						if cand.Quays.Quay[i].ID == quay.ID {
-							sp = cand
-							break
-						}
-					}
-				}
-				if sp != nil {
-					break
-				}
-			}
-		}
-		if sp != nil && !seenStations[sp.ID] {
-			station, err := e.stopProducer.ProduceStopFromStopPlace(sp)
-			if err != nil {
-				return err
-			}
-			if station != nil {
-				if err := e.gtfsRepository.SaveEntity(station); err != nil {
-					return err
-				}
-			}
-			seenStations[sp.ID] = true
-		}
-	}
-	for _, quay := range quays {
-		stop, err := e.stopProducer.ProduceStopFromQuay(quay)
-		if err != nil {
+	for _, b := range stops {
+		if err := e.gtfsRepository.SaveEntity(b.stop); err != nil {
 			return err
-		}
-		if stop != nil {
-			if err := e.gtfsRepository.SaveEntity(stop); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
@@ -333,143 +286,141 @@ func (e *DefaultGtfsExporter) convertRoutes() error {
 	return nil
 }
 
-// convertServices converts NeTEx service journeys to GTFS trips
+// convertServices converts NeTEx service journeys to GTFS trips, their stop times and the dates they run.
+// A journey with no line, no service day or fewer than two timed stops is left out.
 func (e *DefaultGtfsExporter) convertServices() error {
-	// For each JourneyPattern, produce shape, trips for ServiceJourneys, and stop_times
-	serviceJourneys := e.netexRepository.GetServiceJourneys()
-	for _, sj := range serviceJourneys {
-		// resolve JourneyPattern and Line/Route
+	for _, sj := range e.sortedServiceJourneys() {
+		if sj == nil || sj.ServiceAlteration == "cancelled" {
+			continue
+		}
 		jp := e.netexRepository.GetJourneyPatternById(sj.JourneyPatternRef.Ref)
 		if jp == nil {
 			continue
 		}
-		// Find GTFS route by LineRef
-		gtfsRoute := e.lineIdToGtfsRoute[sj.LineRef.Ref]
-		if gtfsRoute == nil {
-			// fall back: produce on the fly
-			for _, line := range e.netexRepository.GetLines() {
-				if line.ID == sj.LineRef.Ref {
-					r, err := e.routeProducer.Produce(line)
-					if err != nil {
-						return err
-					}
-					if err := e.gtfsRepository.SaveEntity(r); err != nil {
-						return err
-					}
-					e.lineIdToGtfsRoute[line.ID] = r
-					gtfsRoute = r
-					break
-				}
-			}
+		lineRef := e.lineRefForJourney(sj, jp)
+		gtfsRoute, err := e.routeForLine(lineRef)
+		if err != nil {
+			return err
 		}
 		if gtfsRoute == nil {
 			continue
 		}
+		serviceID, ok := e.serviceForJourney(sj)
+		if !ok {
+			continue
+		}
 
-		// Optional shape
 		var shape *model.Shape
-		if jp != nil && e.shapeProducer != nil {
+		if e.shapeProducer != nil {
 			s, err := e.shapeProducer.Produce(jp)
 			if err != nil {
 				return err
 			}
 			shape = s
-			if shape != nil {
-				_ = e.gtfsRepository.SaveEntity(shape)
-			}
 		}
 
-		// Trip headsign: from DestinationDisplay of first StopPoint in JP if present
-		var headsign string
-		// TODO: Implement headsign extraction from DestinationDisplay when available
-
-		// Build Trip
 		trip, err := e.tripProducer.Produce(producer.TripInput{
 			ServiceJourney:     sj,
-			NetexRoute:         nil,
 			GtfsRoute:          gtfsRoute,
 			ShapeID:            shapeID(shape),
-			DestinationDisplay: nil,
+			DestinationDisplay: e.headsignForPattern(jp),
 		})
 		if err != nil {
 			return err
 		}
-		if headsign != "" {
-			trip.TripHeadsign = headsign
+		if trip == nil {
+			continue
+		}
+		trip.ServiceID = serviceID
+
+		stopTimes, _, err := e.stopTimesForTrip(sj, trip, jp, shape)
+		if err != nil {
+			return err
+		}
+		if len(stopTimes) < 2 {
+			continue
 		}
 		if shape != nil {
-			trip.ShapeID = shape.ShapeID
+			if err := e.gtfsRepository.SaveEntity(shape); err != nil {
+				return err
+			}
 		}
 		if err := e.gtfsRepository.SaveEntity(trip); err != nil {
 			return err
 		}
-
-		// Stop times from PassingTimes
-		if sj.PassingTimes != nil {
-			seq := 1
-			for _, pt := range sj.PassingTimes.TimetabledPassingTime {
-				st, err := e.stopTimeProducer.Produce(producer.StopTimeInput{
-					TimetabledPassingTime: &pt,
-					JourneyPattern:        jp,
-					Trip:                  trip,
-					Shape:                 shape,
-					CurrentHeadSign:       headsign,
-				})
-				if err != nil {
-					return err
-				}
-				if st != nil {
-					st.StopSequence = seq
-					seq++
-					if err := e.gtfsRepository.SaveEntity(st); err != nil {
-						return err
-					}
-				}
-			}
-		}
-
-		// Service calendar and dates
-		if e.serviceCalendarProducer != nil {
-			// Simplified: serviceID equals ServiceJourney ID
-			serviceID := sj.ID
-			var dayTypes []*model.DayType
-			if sj.DayTypes != nil {
-				for _, id := range sj.DayTypes.DayTypeRef {
-					dayTypes = append(dayTypes, e.netexRepository.GetDayTypeById(id))
-				}
-			}
-			cal, err := e.serviceCalendarProducer.Produce(serviceID, dayTypes)
-			if err != nil {
+		for _, st := range stopTimes {
+			if err := e.gtfsRepository.SaveEntity(st); err != nil {
 				return err
-			}
-			if cal != nil {
-				if err := e.gtfsRepository.SaveEntity(cal); err != nil {
-					return err
-				}
-			}
-		}
-		if e.serviceCalendarDateProducer != nil && sj.DayTypes != nil {
-			serviceID := sj.ID
-			var assignments []*model.DayTypeAssignment
-			for _, id := range sj.DayTypes.DayTypeRef {
-				dt := e.netexRepository.GetDayTypeById(id)
-				if dt != nil {
-					as := e.netexRepository.GetDayTypeAssignmentsByDayType(dt)
-					assignments = append(assignments, as...)
-				}
-			}
-			cds, err := e.serviceCalendarDateProducer.Produce(serviceID, assignments)
-			if err != nil {
-				return err
-			}
-			for _, cd := range cds {
-				if err := e.gtfsRepository.SaveEntity(cd); err != nil {
-					return err
-				}
 			}
 		}
 	}
+
+	for _, st := range e.fallbackStops() {
+		if err := e.gtfsRepository.SaveEntity(st); err != nil {
+			return err
+		}
+	}
+	rows, _ := e.calendarDates()
+	for _, cd := range rows {
+		if err := e.gtfsRepository.SaveEntity(cd); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// routeForLine returns the GTFS route of a line, making it when the line was not converted yet.
+func (e *DefaultGtfsExporter) routeForLine(lineRef string) (*model.GtfsRoute, error) {
+	if lineRef == "" {
+		return nil, nil
+	}
+	if r := e.lineIdToGtfsRoute[lineRef]; r != nil {
+		return r, nil
+	}
+	for _, line := range e.netexRepository.GetLines() {
+		if line == nil || line.ID != lineRef {
+			continue
+		}
+		r, err := e.routeProducer.Produce(line)
+		if err != nil || r == nil {
+			return nil, err
+		}
+		if err := e.gtfsRepository.SaveEntity(r); err != nil {
+			return nil, err
+		}
+		e.lineIdToGtfsRoute[line.ID] = r
+		return r, nil
+	}
+	return nil, nil
+}
+
+// stopTimesForTrip builds a trip's stop times, through a custom stop time producer when one is set.
+// problems names each passing time left out.
+func (e *DefaultGtfsExporter) stopTimesForTrip(sj *model.ServiceJourney, trip *model.Trip, jp *model.JourneyPattern, shape *model.Shape) ([]*model.StopTime, []string, error) {
+	if _, isDefault := e.stopTimeProducer.(*producer.DefaultStopTimeProducer); isDefault || e.stopTimeProducer == nil {
+		out, problems := e.buildStopTimes(sj, trip.TripID, jp)
+		return out, problems, nil
+	}
+	if sj.PassingTimes == nil {
+		return nil, nil, nil
+	}
+	var out []*model.StopTime
+	for i := range sj.PassingTimes.TimetabledPassingTime {
+		st, err := e.stopTimeProducer.Produce(producer.StopTimeInput{
+			TimetabledPassingTime: &sj.PassingTimes.TimetabledPassingTime[i],
+			JourneyPattern:        jp,
+			Trip:                  trip,
+			Shape:                 shape,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		if st != nil {
+			st.StopSequence = len(out) + 1
+			out = append(out, st)
+		}
+	}
+	return out, nil, nil
 }
 
 // convertTransfers converts NeTEx interchanges to GTFS transfers
@@ -491,18 +442,31 @@ func (e *DefaultGtfsExporter) convertTransfers() error {
 	return nil
 }
 
-// addFeedInfo adds feed information to the GTFS dataset
+// addFeedInfo adds feed information, dated by the first and last service day when the producer leaves dates empty.
 func (e *DefaultGtfsExporter) addFeedInfo() error {
-	if e.feedInfoProducer != nil {
-		feedInfo, err := e.feedInfoProducer.ProduceFeedInfo()
-		if err != nil {
-			return err
-		}
-		if feedInfo != nil {
-			return e.gtfsRepository.SaveEntity(feedInfo)
-		}
+	if e.feedInfoProducer == nil {
+		return nil
 	}
-	return nil
+	feedInfo, err := e.feedInfoProducer.ProduceFeedInfo()
+	if err != nil {
+		return err
+	}
+	if feedInfo == nil {
+		return nil
+	}
+	e.dateFeedInfo(feedInfo)
+	return e.gtfsRepository.SaveEntity(feedInfo)
+}
+
+// dateFeedInfo fills empty feed dates from the service days.
+func (e *DefaultGtfsExporter) dateFeedInfo(feedInfo *model.FeedInfo) {
+	first, last := e.serviceDateRange()
+	if feedInfo.FeedStartDate == "" {
+		feedInfo.FeedStartDate = first
+	}
+	if feedInfo.FeedEndDate == "" {
+		feedInfo.FeedEndDate = last
+	}
 }
 
 func shapeID(s *model.Shape) string {

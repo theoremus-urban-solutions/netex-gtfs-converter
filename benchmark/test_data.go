@@ -35,7 +35,7 @@ func createLargeServiceJourney(stopCount int) *model.ServiceJourney {
 		departureTime := arrivalTime.Add(30 * time.Second)
 
 		passingTimes[i] = model.TimetabledPassingTime{
-			PointInJourneyPatternRef: fmt.Sprintf("stop_point_%d", i+1),
+			PointInJourneyPatternRef: model.Ref(fmt.Sprintf("stop_point_%d", i+1)),
 			ArrivalTime:              arrivalTime.Format("15:04:05"),
 			DepartureTime:            departureTime.Format("15:04:05"),
 			DayOffset:                0,
@@ -166,7 +166,7 @@ func createJourneyPattern(stopCount int) *model.JourneyPattern {
 		stopPoint := &model.StopPointInJourneyPattern{
 			ID:                    fmt.Sprintf("stop_point_%d", i+1),
 			Order:                 i + 1,
-			ScheduledStopPointRef: fmt.Sprintf("scheduled_stop_%d", i+1),
+			ScheduledStopPointRef: model.Ref(fmt.Sprintf("scheduled_stop_%d", i+1)),
 		}
 
 		pattern.PointsInSequence.PointInJourneyPatternOrStopPointInJourneyPatternOrTimingPointInJourneyPattern[i] = stopPoint
@@ -195,7 +195,7 @@ func createLargeNetexDataset(entityCount int) []interface{} {
 			ID:           fmt.Sprintf("line_%d", i),
 			Name:         fmt.Sprintf("Test Line %d", i),
 			ShortName:    fmt.Sprintf("L%d", i),
-			AuthorityRef: authority.ID,
+			AuthorityRef: model.Ref(authority.ID),
 		}
 		entities = append(entities, line)
 

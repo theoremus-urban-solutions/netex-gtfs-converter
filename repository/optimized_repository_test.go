@@ -53,7 +53,7 @@ func TestOptimizedNetexRepository_PerformanceOptimizations(t *testing.T) {
 		line := &model.Line{
 			ID:           fmt.Sprintf("perf-line-%d", i),
 			Name:         fmt.Sprintf("Performance Line %d", i),
-			AuthorityRef: fmt.Sprintf("perf-auth-%d", i%10), // 10 different authorities
+			AuthorityRef: model.Ref(fmt.Sprintf("perf-auth-%d", i%10)), // 10 different authorities
 		}
 
 		err := repo.SaveEntity(line)
@@ -101,7 +101,7 @@ func TestOptimizedNetexRepository_ConcurrentOperations(t *testing.T) {
 				line := &model.Line{
 					ID:           fmt.Sprintf("concurrent-line-%d-%d", goroutineID, i),
 					Name:         fmt.Sprintf("Concurrent Line %d-%d", goroutineID, i),
-					AuthorityRef: fmt.Sprintf("concurrent-auth-%d", goroutineID),
+					AuthorityRef: model.Ref(fmt.Sprintf("concurrent-auth-%d", goroutineID)),
 				}
 
 				err := repo.SaveEntity(line)

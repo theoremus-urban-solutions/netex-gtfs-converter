@@ -43,6 +43,7 @@ func NewOptimizedNetexRepository() producer.NetexRepository {
 			stopPlaces:                           make(map[string]*model.StopPlace),
 			quays:                                make(map[string]*model.Quay),
 			headwayJourneyGroups:                 make(map[string]*model.HeadwayJourneyGroup),
+			stopAssignments:                      make(map[string]*model.PassengerStopAssignment),
 			routesByLineId:                       make(map[string][]*model.Route),
 			serviceJourneysByPattern:             make(map[string][]*model.ServiceJourney),
 			datedServiceJourneysByServiceJourney: make(map[string][]*model.DatedServiceJourney),
@@ -231,7 +232,7 @@ func (r *OptimizedNetexRepository) GetServiceJourneysByRoute(routeId string) []*
 	for _, journey := range r.GetServiceJourneys() {
 		// Check if this journey belongs to any pattern of this route
 		if pattern := r.GetJourneyPatternById(journey.JourneyPatternRef.Ref); pattern != nil {
-			if pattern.RouteRef == routeId {
+			if string(pattern.RouteRef) == routeId {
 				journeys = append(journeys, journey)
 			}
 		}
